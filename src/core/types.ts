@@ -12,6 +12,7 @@ export interface SourceConfig {
   searchPath: string
   type: string
   idType?: string
+  lvgl?: boolean
 }
 
 export interface ComicSearchResult {

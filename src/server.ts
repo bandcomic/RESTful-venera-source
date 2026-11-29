@@ -7,6 +7,7 @@ import { proxyImage } from './core/image/proxy'
 import { getComicDetail, getPhotoList, searchComic } from './core/protocol/service'
 import { clearRuntimeCache } from './core/runtime/venera'
 import { getSourceConfigs } from './core/sources/registry'
+import { contentToken, loadChapterImages, loadCover } from './core/image/stable'
 import { errorStatus } from './core/network'
 import { ApiError } from './core/network'
 
@@ -129,7 +130,8 @@ export async function createServer() {
           quality: query.quality || query.q,
           thumbnail: query.thumbnail,
           ifPNG: query.ifPNG,
-          ifLVGL: query.ifLVGL
+          ifLVGL: query.ifLVGL,
+          lvgl: query.lvgl
         },
         {
           baseUrl,
@@ -138,9 +140,13 @@ export async function createServer() {
         }
       )
 
+      const ifLvgl = (query.ifLVGL || '').toLowerCase()
+      const inferredLvgl = query.lvgl == null && ['1','true','yes','on'].includes(ifLvgl)
+      const privateResponse = Boolean(result.private) || Boolean(req.headers.authorization) || inferredLvgl
+
       const etag = `"${createHash('sha256').update(result.body).digest('hex').slice(0, 32)}"`
       const ifNoneMatch = req.headers['if-none-match']
-      if (!result.private && ifNoneMatch && ifNoneMatch.split(',').map((s) => s.trim()).includes(etag)) {
+      if (!privateResponse && ifNoneMatch && ifNoneMatch.split(',').map((s) => s.trim()).includes(etag)) {
         reply.code(304)
         reply.header('ETag', etag)
         reply.header('Cache-Control', 'public, max-age=86400')
@@ -149,14 +155,69 @@ export async function createServer() {
       }
 
       reply.header('Content-Type', result.contentType)
-      reply.header('Cache-Control', result.private ? 'private, no-store' : 'public, max-age=86400')
-      reply.header('CDN-Cache-Control', result.private ? 'private, no-store' : 'public, max-age=86400')
+      reply.header('Cache-Control', privateResponse ? 'private, no-store' : 'public, max-age=86400')
+      reply.header('CDN-Cache-Control', privateResponse ? 'private, no-store' : 'public, max-age=86400')
       reply.header('ETag', etag)
       reply.header('Content-Length', result.body.length)
       reply.header('X-Image-Original-Size', result.originalSize || '')
       reply.header('X-Image-Actual-Size', result.actualSize || '')
       reply.header('X-Cache', result.cacheHit ? 'HIT' : 'MISS')
       return reply.send(result.body)
+    } catch (error) {
+      reply.code(errorStatus(error))
+      return { code: errorStatus(error), message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  const sendStableImage = async (req: any, reply: any, upstream: string, sourceKey: string, comicId: string, epId?: string) => {
+    const query = req.query as Record<string, string | undefined>
+    const context = { baseUrl: getBaseUrlFromFastifyRequest(req.headers, req.protocol), userAgent: req.headers['user-agent'], cookie: req.headers.cookie }
+    const result = await proxyImage({ url: upstream, source: sourceKey, comicId, epId, width: query.width || query.w, quality: query.quality || query.q, ifPNG: query.ifPNG, ifLVGL: query.ifLVGL, lvgl: query.lvgl }, context)
+    const ifLvgl = (query.ifLVGL || '').toLowerCase()
+    const inferred = query.lvgl == null && ['1','true','yes','on'].includes(ifLvgl)
+    const privateResponse = Boolean(result.private) || Boolean(req.headers.authorization) || inferred
+    const etag = `"${createHash('sha256').update(result.body).digest('hex').slice(0, 32)}"`
+    const ifNoneMatch = req.headers['if-none-match']
+    if (!privateResponse && ifNoneMatch && ifNoneMatch.split(',').map((s: string) => s.trim()).includes(etag)) {
+      reply.code(304)
+      reply.header('ETag', etag)
+      reply.header('Cache-Control', 'public, max-age=86400')
+      reply.header('CDN-Cache-Control', 'public, max-age=86400')
+      return reply.send()
+    }
+    reply.header('Content-Type', result.contentType)
+    reply.header('Cache-Control', privateResponse ? 'private, no-store' : 'public, max-age=86400')
+    reply.header('CDN-Cache-Control', privateResponse ? 'private, no-store' : 'public, max-age=86400')
+    reply.header('ETag', etag)
+    reply.header('Content-Length', result.body.length)
+    reply.header('X-Image-Original-Size', result.originalSize || '')
+    reply.header('X-Image-Actual-Size', result.actualSize || '')
+    reply.header('X-Cache', result.cacheHit ? 'HIT' : 'MISS')
+    return reply.send(result.body)
+  }
+
+  fastify.get('/api/image/chapter/:source/:comicId/:epId/:hash/:page', async (req, reply) => {
+    try {
+      const { source, comicId, epId, hash, page } = req.params as Record<string, string>
+      const context = { baseUrl: getBaseUrlFromFastifyRequest(req.headers, req.protocol), userAgent: req.headers['user-agent'], cookie: req.headers.cookie }
+      const images = await loadChapterImages(source, comicId, epId, context)
+      if (contentToken(images) !== hash) { reply.code(404); return { code: 404, message: '图片内容版本已变更，请重新获取章节列表' } }
+      const pageNum = Number.parseInt(page, 10)
+      if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > images.length) { reply.code(404); return { code: 404, message: 'Page not found' } }
+      return await sendStableImage(req, reply, images[pageNum - 1], source, comicId, epId)
+    } catch (error) {
+      reply.code(errorStatus(error))
+      return { code: errorStatus(error), message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  fastify.get('/api/image/cover/:source/:comicId/:hash', async (req, reply) => {
+    try {
+      const { source, comicId } = req.params as Record<string, string>
+      const context = { baseUrl: getBaseUrlFromFastifyRequest(req.headers, req.protocol), userAgent: req.headers['user-agent'], cookie: req.headers.cookie }
+      const upstream = await loadCover(source, comicId, context)
+      if (!upstream) { reply.code(404); return { code: 404, message: 'Cover not found' } }
+      return await sendStableImage(req, reply, upstream, source, comicId)
     } catch (error) {
       reply.code(errorStatus(error))
       return { code: errorStatus(error), message: error instanceof Error ? error.message : String(error) }

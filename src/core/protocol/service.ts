@@ -1,17 +1,8 @@
 import { loadSource } from '../runtime/venera'
+import { contentToken, stableChapterUrl, stableCoverUrl } from '../image/stable'
 import type { DetailResponse, PhotoResponse, RequestContext, SearchResponse } from '../types'
 import { countChapters, flattenTags, getChapterIdByIndex } from './convert'
 import { ApiError } from '../network'
-
-function buildProxyUrl(baseUrl: string, sourceKey: string, imageUrl: string, comicId?: string, epId?: string, thumbnail = false): string {
-  const url = new URL(baseUrl.replace(/\/$/, '') + '/api/image/proxy')
-  url.searchParams.set('source', sourceKey)
-  url.searchParams.set('url', imageUrl)
-  if (comicId) url.searchParams.set('comicId', comicId)
-  if (epId) url.searchParams.set('epId', epId)
-  if (thumbnail) url.searchParams.set('thumbnail', '1')
-  return url.toString()
-}
 
 function defaultOptions(source: any): string[] {
   const optionList = source.search?.optionList
@@ -40,7 +31,7 @@ export async function searchComic(sourceKey: string, keyword: string, page: numb
     results: comics.map((comic: any) => ({
       comic_id: comic.id,
       title: comic.title || comic.name || '',
-      cover_url: comic.cover ? buildProxyUrl(context.baseUrl, sourceKey, comic.cover, String(comic.id), undefined, true) : '',
+      cover_url: comic.cover ? stableCoverUrl(context.baseUrl, sourceKey, String(comic.id), contentToken([String(comic.cover)])) : '',
       pages: Number(comic.maxPage || comic.pages || 0)
     }))
   }
@@ -62,7 +53,7 @@ export async function getComicDetail(sourceKey: string, id: string, context: Req
     page_count: pageCount,
     views: detail.likesCount || detail.commentCount || 0,
     rate: detail.stars || 0,
-    cover: detail.cover ? buildProxyUrl(context.baseUrl, sourceKey, detail.cover, id, undefined, true) : '',
+    cover: detail.cover ? stableCoverUrl(context.baseUrl, sourceKey, id, contentToken([String(detail.cover)])) : '',
     tags: flattenTags(detail.tags),
     total_chapters: totalChapters
   }
@@ -99,11 +90,12 @@ export async function getPhotoList(sourceKey: string, id: string, chapter: strin
 
   const data = await source.comic.loadEp(id, epId)
   const images = Array.isArray(data.images) ? data.images : []
+  const token = contentToken(images.map((url: string) => String(url)))
 
   return {
     title,
-    images: images.map((url: string) => ({
-      url: buildProxyUrl(context.baseUrl, sourceKey, String(url), id, epId)
+    images: images.map((url: string, index: number) => ({
+      url: stableChapterUrl(context.baseUrl, sourceKey, id, epId, token, index + 1)
     }))
   }
 }

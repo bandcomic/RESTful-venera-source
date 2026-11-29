@@ -24,7 +24,8 @@ export async function GET(req: Request) {
         quality: url.searchParams.get('quality') || url.searchParams.get('q'),
         thumbnail: url.searchParams.get('thumbnail'),
         ifPNG: url.searchParams.get('ifPNG'),
-        ifLVGL: url.searchParams.get('ifLVGL')
+        ifLVGL: url.searchParams.get('ifLVGL'),
+        lvgl: url.searchParams.get('lvgl')
       },
       {
         baseUrl,
@@ -33,9 +34,13 @@ export async function GET(req: Request) {
       }
     )
 
+    const ifLvgl = (url.searchParams.get('ifLVGL') || '').toLowerCase()
+    const inferredLvgl = !url.searchParams.has('lvgl') && ['1','true','yes','on'].includes(ifLvgl)
+    const privateResponse = Boolean(result.private) || req.headers.has('authorization') || inferredLvgl
+
     const etag = `"${createHash('sha256').update(result.body).digest('hex').slice(0, 32)}"`
     const ifNoneMatch = req.headers.get('if-none-match')
-    if (!result.private && ifNoneMatch && ifNoneMatch.split(',').map((s) => s.trim()).includes(etag)) {
+    if (!privateResponse && ifNoneMatch && ifNoneMatch.split(',').map((s) => s.trim()).includes(etag)) {
       return new Response(null, {
         status: 304,
         headers: {
@@ -49,8 +54,8 @@ export async function GET(req: Request) {
     return new Response(new Uint8Array(result.body), {
       headers: {
         'Content-Type': result.contentType,
-        'Cache-Control': result.private || req.headers.has('authorization') ? 'private, no-store' : 'public, max-age=86400, s-maxage=86400',
-        'CDN-Cache-Control': result.private || req.headers.has('authorization') ? 'private, no-store' : 'public, max-age=86400',
+        'Cache-Control': privateResponse ? 'private, no-store' : 'public, max-age=86400, s-maxage=86400',
+        'CDN-Cache-Control': privateResponse ? 'private, no-store' : 'public, max-age=86400',
         'ETag': etag,
         'Content-Length': String(result.body.length),
         'X-Image-Original-Size': result.originalSize || '',

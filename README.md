@@ -14,9 +14,10 @@
   - **搜索**：`GET /api/:source/search/:text/:page`
   - **详情**：`GET /api/:source/album/:id`
   - **章节图片**：`GET /api/:source/photo/:id/chapter/:chapter`
-  - **图片代理**：`GET /api/image/proxy?url=...&source=...`
+  - **图片代理**：`GET /api/image/proxy?url=...&source=...`（旧客户端兼容）
+  - **稳定图片路径**：`GET /api/image/chapter/<source>/<comicId>/<epId>/<hash>/<page>` 与 `/api/image/cover/<source>/<comicId>/<hash>`，图片列表不再携带上游 URL。
 - **智能图片管线 (sharp)**：
-  - 支持 JPEG 压缩、PNG 量化、**LVGL 8 预解码二进制**（indexed-8 结构）。
+  - 支持 JPEG 压缩、PNG 量化、**LVGL v8/v9 预解码二进制**（indexed-8 结构；`lvgl=8/9` 选择头部版本）。
   - 支持 `ETag` 与 `If-None-Match` (304 Not Modified) 条件请求，极大节省带宽。
   - 支持源的 `onImageLoad`、`onThumbnailLoad` 钩子与防盗链处理。
 - **容错与并发保护**：单飞请求合并（Singleflight）、进程内/磁盘 TTL 缓存、超时保护。

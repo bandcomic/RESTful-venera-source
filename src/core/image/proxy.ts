@@ -9,7 +9,7 @@ import type { RequestContext } from '../types'
 
 export interface ImageProxyParams {
   url: string; source?: string; comicId?: string; epId?: string; thumbnail?: string | null
-  width?: string | null; quality?: string | null; ifPNG?: string | null; ifLVGL?: string | null
+  width?: string | null; quality?: string | null; ifPNG?: string | null; ifLVGL?: string | null; lvgl?: string | null
 }
 export interface ImageProxyResult { body: Buffer; contentType: string; cacheHit: boolean; originalSize?: string; actualSize?: string; private?: boolean }
 const inflight = new Map<string, Promise<ImageProxyResult>>()
@@ -26,19 +26,34 @@ function flag(value: string | null | undefined) {
   if (!['0','false','no','off','1','true','yes','on'].includes(value.toLowerCase())) throw new ApiError(400, 'Invalid format flag')
   return ['1','true','yes','on'].includes(value.toLowerCase())
 }
-export function encodeLvgl(rgb: Buffer, width: number, height: number) {
+export function encodeLvgl(rgb: Buffer, width: number, height: number, version: 8 | 9 = 8) {
   if (width < 1 || height < 1 || width > 2047 || height > 2047 || rgb.length !== width*height*3) throw new ApiError(413, 'Invalid LVGL dimensions')
-  const body = Buffer.alloc(1028 + width*height)
-  body.writeUInt32LE((10 | width << 10 | height << 21) >>> 0)
+  const paletteSize = 1024, headerSize = version === 9 ? 12 : 4
+  const body = Buffer.alloc(headerSize + paletteSize + width*height)
+  if (version === 9) {
+    body.writeUInt8(0x19,0); body.writeUInt8(10,1); body.writeUInt16LE(0,2)
+    body.writeUInt16LE(width,4); body.writeUInt16LE(height,6); body.writeUInt16LE(width,8); body.writeUInt16LE(0,10)
+  } else {
+    body.writeUInt32LE((10 | width << 10 | height << 21) >>> 0)
+  }
   // Deterministic RGB332 indexed-8 palette, not raw RGBA.
   for (let i = 0; i < 256; i++) {
-    body[4+i*4] = Math.round((i&3)*255/3)
-    body[5+i*4] = Math.round(((i>>2)&7)*255/7)
-    body[6+i*4] = Math.round((i>>5)*255/7)
-    body[7+i*4] = 255
+    body[headerSize+i*4] = Math.round((i&3)*255/3)
+    body[headerSize+i*4+1] = Math.round(((i>>2)&7)*255/7)
+    body[headerSize+i*4+2] = Math.round((i>>5)*255/7)
+    body[headerSize+i*4+3] = 255
   }
-  for (let i = 0; i < width*height; i++) body[1028+i] = (rgb[i*3]&224) | (rgb[i*3+1]>>3&28) | (rgb[i*3+2]>>6)
+  for (let i = 0; i < width*height; i++) body[headerSize+paletteSize+i] = (rgb[i*3]&224) | (rgb[i*3+1]>>3&28) | (rgb[i*3+2]>>6)
   return body
+}
+
+export function normalizeLvglMajor(value: string | null | undefined, userAgent?: string): { version: 8 | 9; inferred: boolean } {
+  if (value == null) {
+    const product = String(userAgent || '').split('/')[1]?.trim().toUpperCase() || ''
+    return { version: product === 'O65M' || product.startsWith('REDMI WATCH 5') ? 9 : 8, inferred: true }
+  }
+  if (value === '8' || value === '9') return { version: value === '9' ? 9 : 8, inferred: false }
+  throw new ApiError(400, 'lvgl 必须为 8 或 9')
 }
 async function diskRead(file: string, ttl: number): Promise<ImageProxyResult | null> {
   try {
@@ -79,11 +94,13 @@ async function diskWrite(file: string, result: ImageProxyResult) {
 export async function proxyImage(params: ImageProxyParams, context: RequestContext): Promise<ImageProxyResult> {
   const config = getAppConfig()
   const width = integer(params.width,config.defaultImageWidth,2047), quality = integer(params.quality,config.defaultImageQuality,100)
-  const lvgl = flag(params.ifLVGL), png = flag(params.ifPNG), format = lvgl ? 'lvgl' : png ? 'png' : 'jpeg'
+  const lvgl = flag(params.ifLVGL), png = flag(params.ifPNG)
+  const { version: lvglVersion } = normalizeLvglMajor(params.lvgl, context.userAgent)
+  const format = lvgl ? (lvglVersion === 9 ? 'lvgl9' : 'lvgl') : png ? 'png' : 'jpeg'
   const userCookie = context.cookie || (params.source ? process.env[`${params.source.toUpperCase()}_COOKIE`] : '') || ''
   const privateContent = Boolean(userCookie)
   if (params.source && !config.enabledSources.includes(params.source)) throw new ApiError(404,'Source disabled')
-  const key = createHash('sha256').update(JSON.stringify(['indexed8-v2',params.url,params.source,params.comicId,params.epId,params.thumbnail,width,quality,format,createHash('sha256').update(userCookie).digest('hex')])).digest('hex')
+  const key = createHash('sha256').update(JSON.stringify(['indexed8-v3',params.url,params.source,params.comicId,params.epId,params.thumbnail,width,quality,format,createHash('sha256').update(userCookie).digest('hex')])).digest('hex')
   const file = path.resolve(config.imageCacheDir,key+'.cache'), ttl = Number(process.env.IMAGE_CACHE_TTL_MS || 86400000)
   if (!privateContent && config.imageCacheDriver !== 'none') {
     const item = memory.get(key)
@@ -117,17 +134,17 @@ export async function proxyImage(params: ImageProxyParams, context: RequestConte
       if (input.length > Number(process.env.MAX_DOWNLOAD_BYTES || 20971520)) throw new ApiError(413,'Hook output too large')
       const pixels = Number(process.env.MAX_IMAGE_PIXELS || 32000000)
       const original = await sharp(input,{limitInputPixels:pixels}).metadata()
-      const image = sharp(input,{limitInputPixels:pixels}).flatten({background:'#ffffff'}).removeAlpha().resize({width,height:format==='lvgl'?2047:8192,fit:'inside',withoutEnlargement:true})
+      const image = sharp(input,{limitInputPixels:pixels}).flatten({background:'#ffffff'}).removeAlpha().resize({width,height:2047,fit:'inside',withoutEnlargement:true})
       let body: Buffer, actualSize: string
-      if (format === 'lvgl') {
+      if (format === 'lvgl' || format === 'lvgl9') {
         const raw = await image.toColourspace('srgb').raw().toBuffer({resolveWithObject:true})
-        body = encodeLvgl(raw.data,raw.info.width,raw.info.height); actualSize = `${raw.info.width}x${raw.info.height}`
+        body = encodeLvgl(raw.data,raw.info.width,raw.info.height,lvglVersion); actualSize = `${raw.info.width}x${raw.info.height}`
       } else {
         const output = await (format==='png'?image.png({palette:true,quality,compressionLevel:9}):image.jpeg({quality})).toBuffer({resolveWithObject:true})
         body = output.data; actualSize = `${output.info.width}x${output.info.height}`
       }
       if (body.length > Number(process.env.MAX_OUTPUT_BYTES || 4194304)) throw new ApiError(413,'Response budget exceeded')
-      const result: ImageProxyResult = {body,contentType:format==='lvgl'?'application/octet-stream':`image/${format}`,cacheHit:false,originalSize:`${original.width}x${original.height}`,actualSize,private:privateContent}
+      const result: ImageProxyResult = {body,contentType:format==='lvgl'||format==='lvgl9'?'application/octet-stream':`image/${format}`,cacheHit:false,originalSize:`${original.width}x${original.height}`,actualSize,private:privateContent}
       if (!privateContent && config.imageCacheDriver !== 'none') {
         const limit = Number(process.env.MEMORY_CACHE_BYTES || 67108864)
         if (body.length <= limit) { memory.set(key,{result,expires:Date.now()+ttl}); memoryBytes += body.length }

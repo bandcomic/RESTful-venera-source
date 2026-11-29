@@ -15,6 +15,26 @@ test('indexed-8 boundary and palette structure', () => {
   assert.throws(()=>encodeLvgl(Buffer.alloc(2048*3),1,2048))
 })
 
+test('stable image urls carry content tokens and no upstream query', () => {
+  const { contentToken, stableChapterUrl, stableCoverUrl } = require('../dist/core/image/stable')
+  const token = contentToken(['a','b'])
+  assert.equal(token.length, 16)
+  assert.equal(stableChapterUrl('https://api.test/','manga_dex','comic id','ep/1',token,2),`https://api.test/api/image/chapter/manga_dex/comic%20id/ep%2F1/${token}/2.jpg`)
+  assert.equal(stableCoverUrl('https://api.test','manga_dex','comic id',token),`https://api.test/api/image/cover/manga_dex/comic%20id/${token}.jpg`)
+  assert.ok(!stableChapterUrl('https://api.test','s','c','e',token,1).includes('url='))
+})
+
+test('lvgl v9 header and legacy device fallback', () => {
+  const { normalizeLvglMajor } = require('../dist/core/image/proxy')
+  const body = encodeLvgl(Buffer.alloc(20*30*3,255),20,30,9)
+  assert.equal(body.length,1036+20*30)
+  assert.deepEqual([...body.subarray(0,12)],[0x19,10,0,0,20,0,30,0,20,0,0,0])
+  assert.deepEqual(normalizeLvglMajor(undefined,'moe.yzf.comic(2.3(396))/o65m/Xiaomi/NuttX/1/2/zh/CN'),{version:9,inferred:true})
+  assert.deepEqual(normalizeLvglMajor(undefined,'moe.yzf.comic(2.3(396))/Xiaomi Smart Band 9 Pro/Xiaomi/NuttX/1/2/zh/CN'),{version:8,inferred:true})
+  assert.deepEqual(normalizeLvglMajor('9','x'),{version:9,inferred:false})
+  assert.throws(()=>normalizeLvglMajor('7'),e=>e.status===400)
+})
+
 test('real sharp pipeline: long transparent image, singleflight, formats, credentials, hooks',async()=>{
   process.env.IMAGE_CACHE_DRIVER='memory'
   process.env.ENABLED_SOURCES='manga_dex'
@@ -32,6 +52,12 @@ test('real sharp pipeline: long transparent image, singleflight, formats, creden
     const body=results[0].body,header=body.readUInt32LE(),w=(header>>>10)&2047,h=header>>>21
     assert.ok(w>=1&&h<=2047);assert.equal(body.length,1028+w*h)
     assert.equal(body[1028],255)
+    const rw5=await proxyImage({url,width:'50',ifLVGL:'1'},{...context,userAgent:'moe.yzf.comic(2.3(396))/o65m/Xiaomi/NuttX/1/2/zh/CN'})
+    assert.equal(rw5.body[0],0x19);assert.equal(rw5.body[1],10)
+    assert.equal(rw5.body.readUInt16LE(4),rw5.body.readUInt16LE(8))
+    assert.equal(rw5.body.length,1036+rw5.body.readUInt16LE(4)*rw5.body.readUInt16LE(6))
+    const ninePro=await proxyImage({url,width:'50',ifLVGL:'1'},{...context,userAgent:'moe.yzf.comic(2.3(396))/Xiaomi Smart Band 9 Pro/Xiaomi/NuttX/1/2/zh/CN'})
+    assert.equal(ninePro.body.readUInt32LE(0)>>>0,header>>>0)
     assert.equal((await proxyImage({url,width:'50',ifLVGL:'true'},context)).cacheHit,true)
     const png=await proxyImage({url,ifPNG:'1'},context)
     const jpeg=await proxyImage({url},context)
