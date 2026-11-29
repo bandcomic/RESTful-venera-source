@@ -27,6 +27,15 @@ export async function createServer() {
     return payload
   })
   fastify.get('/health', async () => ({status:'ok'}))
+  fastify.setNotFoundHandler((req, reply) => {
+    reply.code(404).type('application/json')
+    return { code: 404, message: '路由未找到' }
+  })
+  fastify.setErrorHandler((error, req, reply) => {
+    const status = errorStatus(error)
+    reply.code(status).type('application/json')
+    return { code: status, message: error instanceof Error ? error.message : '请求失败' }
+  })
   const aliases: Record<string,string> = {'拷贝漫画':'copy_manga',MangaDex:'manga_dex',nhentai:'nhentai',Picacg:'picacg'}
   const legacySource = (query: Record<string,string>) => {
     const key = aliases[query.source] || query.source
